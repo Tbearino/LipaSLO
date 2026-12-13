@@ -4,7 +4,9 @@ window.LipaCloud = (function(){
  const cfg=window.LIPA_CONFIG||{};
  const on=!!(cfg.supabaseUrl&&cfg.supabaseKey&&window.supabase);
  const sb=on?window.supabase.createClient(cfg.supabaseUrl,cfg.supabaseKey):null;
- let user=null,me=null,partner=null,pdata=null,cheers=[],status="",mode="login",editGoal=false,pushT=null,busy=false;
+ let user=null,me=null,partner=null,pdata=null,cheers=[],status="",mode="login",editGoal=false,pushT=null,busy=false,meErr="",lastEmail="";
+ const libMissing=!!(cfg.supabaseUrl&&cfg.supabaseKey&&!window.supabase);
+ const nice=m=>/email not confirmed/i.test(m)?"Your e-mail isn't confirmed yet. Open the confirmation e-mail and click the link, then log in here.":/invalid login/i.test(m)?"Wrong e-mail or password. Check for typos, or create an account first.":/already registered/i.test(m)?"There's already an account with this e-mail. Switch to Log in.":/rate limit|too many/i.test(m)?"Too many attempts. Wait a few minutes and try again.":/failed to fetch|network/i.test(m)?"Can't reach the server. Check your internet connection or turn off ad blockers for this site.":m;
 
  function merge(a,b){
   a=a||{};b=b||{};const o=Object.assign({},b,a);
@@ -33,7 +35,11 @@ window.LipaCloud = (function(){
  }
  function push(){if(!user)return;clearTimeout(pushT);pushT=setTimeout(pushNow,1500)}
  async function loadMe(){
-  const {data}=await sb.from("profiles").select("*").eq("id",user.id).maybeSingle();me=data;
+  let {data,error}=await sb.from("profiles").select("*").eq("id",user.id).maybeSingle();meErr="";
+  if(!error&&!data){const nm=(user.user_metadata&&user.user_metadata.name)||"Learner";const ins=await sb.from("profiles").insert({id:user.id,name:nm});
+   if(!ins.error)({data,error}=await sb.from("profiles").select("*").eq("id",user.id).maybeSingle())}
+  if(error)meErr=error.message;else if(!data)meErr="Your profile is missing in the database.";
+  me=data;
   partner=null;pdata=null;
   if(me&&me.partner){
    const [p,pr]=await Promise.all([sb.from("profiles").select("*").eq("id",me.partner).maybeSingle(),sb.from("progress").select("data,updated_at").eq("user_id",me.partner).maybeSingle()]);
@@ -45,7 +51,7 @@ window.LipaCloud = (function(){
   if(fresh.length){fresh.slice().reverse().forEach((c,i)=>setTimeout(()=>toast(`${c.emoji||"💛"} ${partner?partner.name:"Your partner"}: ${c.msg||""}`),i*4000));
    await sb.from("cheers").update({seen:true}).in("id",fresh.map(c=>c.id))}
  }
- async function refresh(){if(!user||busy)return;busy=true;try{await pull();await loadMe()}finally{busy=false}if(!L&&view!=="play")render()}
+ async function refresh(){if(!user||busy)return;busy=true;try{await pull();await loadMe()}catch(e){meErr=e.message}finally{busy=false}if(!L&&view!=="play")render()}
  async function init(){
   if(!on)return;
   sb.auth.onAuthStateChange((ev,ses)=>{
@@ -61,12 +67,12 @@ window.LipaCloud = (function(){
   try{
   if(a==="mode"){mode=el.dataset.m;status="";render();return}
   if(a==="login"||a==="signup"){
-   const email=val("cemail").trim(),pw=val("cpw"),name=val("cname").trim();
+   const email=val("cemail").trim(),pw=val("cpw"),name=val("cname").trim();lastEmail=email;
    if(!email||pw.length<6){status="Enter your e-mail and a password of at least 6 characters.";render();return}
    if(a==="signup"&&!name){status="Tell us your name first.";render();return}
    status="One moment …";render();
-   const r=a==="login"?await sb.auth.signInWithPassword({email,password:pw}):await sb.auth.signUp({email,password:pw,options:{data:{name}}});
-   if(r.error){status=r.error.message;render();return}
+   const r=a==="login"?await sb.auth.signInWithPassword({email,password:pw}):await sb.auth.signUp({email,password:pw,options:{data:{name},emailRedirectTo:location.origin+location.pathname}});
+   if(r.error){status=nice(r.error.message);render();return}
    if(a==="signup"&&!r.data.session){status="Almost done: open the e-mail we sent you, confirm, then log in here.";mode="login";render();return}
    status="";return}
   if(a==="logout"){await pushNow();await sb.auth.signOut();return}
@@ -89,14 +95,15 @@ window.LipaCloud = (function(){
  function pair(){const mine=weekXp(S.days),theirs=weekXp(pdata&&pdata.days),goal=(me&&me.goal)||150;return{mine,theirs,goal,pct:Math.min(100,Math.round((mine+theirs)/goal*100))}}
 
  function html(){
+  if(libMissing)return`<header class="ph"><h1>Us</h1></header><div class="ccard"><h2>Login couldn't load</h2><p>The login service was blocked from loading. If you use an ad blocker or Edge's strict tracking prevention, allow this site and reload the page.</p></div>`;
   if(!on)return`<header class="ph"><h1>Us</h1><p>Learn together: progress on every device, a shared weekly goal and cheers for each other.</p></header><div class="ccard"><h2>Not connected yet</h2><p>This needs a free Supabase project. Once its address and key are pasted into <b>js/config.js</b>, logging in appears here. Until then, progress is saved in this browser only.</p></div>`;
   if(!user){const su=mode==="signup";return`<header class="ph"><h1>Us</h1><p>Log in so your progress follows you to every device, and connect with your partner.</p></header>
    <div class="ccard cform"><div class="tabs"><button class="tab" aria-selected="${!su}" data-cloud="mode" data-m="login">Log in</button><button class="tab" aria-selected="${su}" data-cloud="mode" data-m="signup">Create account</button></div>
    ${su?`<label>Your name<input id="cname" class="search" autocomplete="given-name"></label>`:""}
-   <label>E-mail<input id="cemail" class="search" type="email" autocomplete="email"></label>
+   <label>E-mail<input id="cemail" class="search" type="email" autocomplete="email" value="${esc(lastEmail)}"></label>
    <label>Password<input id="cpw" class="search" type="password" autocomplete="${su?"new-password":"current-password"}"></label>
    <button class="btn" data-primary data-cloud="${su?"signup":"login"}">${su?"Create account":"Log in"}</button>${status?`<p class="cmsg">${esc(status)}</p>`:""}</div>`}
-  if(!me)return`<header class="ph"><h1>Us</h1></header><div class="ccard"><p>Loading …</p></div>`;
+  if(!me)return`<header class="ph"><h1>Us</h1></header><div class="ccard">${meErr?`<h2>You're logged in, but something's missing</h2><p>${esc(meErr)}</p><p class="hint">This usually means the database setup (supabase.sql) hasn't been run yet in Supabase.</p><button class="ghost" data-cloud="logout">Log out</button>`:"<p>Loading …</p>"}</div>`;
   const you=`<div class="ccard"><h2>${esc(me.name||"You")}</h2><p class="hint">${esc(user.email)}</p><p class="hint" id="cstatus">${esc(status)}</p><div class="crow"><input id="cmyname" class="search" placeholder="Change your name" aria-label="Your name"><button class="ghost" data-cloud="name">Save</button><button class="ghost" data-cloud="logout">Log out</button></div></div>`;
   if(!partner)return`<header class="ph"><h1>Us</h1><p>Connect with your partner to share a weekly goal and send each other cheers.</p></header>${you}
    <div class="ccard cform"><h2>Connect with your partner</h2><p>Your code: <span class="code">${esc(me.code)}</span></p><p class="hint">Give this code to your partner, or type theirs below.</p><div class="crow"><input id="ccode" class="search" placeholder="Partner's code" maxlength="8" autocapitalize="characters" aria-label="Partner's code"><button class="btn" data-primary data-cloud="link">Connect</button></div></div>`;

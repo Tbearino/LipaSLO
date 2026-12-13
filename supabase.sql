@@ -50,6 +50,10 @@ create trigger on_auth_user_created after insert on auth.users
 -- pravila: vidiš sebe in svojega partnerja, nikogar drugega
 drop policy if exists "profiles read" on public.profiles;
 create policy "profiles read" on public.profiles for select using (id = auth.uid() or id = public.my_partner());
+drop policy if exists "profiles insert own" on public.profiles;
+create policy "profiles insert own" on public.profiles for insert with check (id = auth.uid());
+revoke insert on public.profiles from authenticated;
+grant insert (id, name) on public.profiles to authenticated;
 drop policy if exists "profiles update name" on public.profiles;
 create policy "profiles update name" on public.profiles for update using (id = auth.uid());
 revoke update on public.profiles from authenticated;
@@ -97,3 +101,8 @@ begin
 end $$;
 
 grant execute on function public.link_partner(text), public.unlink_partner(), public.set_pair_goal(int, text) to authenticated;
+
+-- profili za uporabnike, ki so se registrirali, preden je bila baza nastavljena
+insert into public.profiles (id, name)
+select id, coalesce(raw_user_meta_data->>'name', 'Learner') from auth.users
+on conflict (id) do nothing;
